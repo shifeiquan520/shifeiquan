@@ -166,22 +166,6 @@ CATEGORY_SUBS = {
 }
 
 
-# ========================= 超时配置常量 =========================
-DEFAULT_CONNECT_TIMEOUT = 5   # 连接超时(秒)
-DEFAULT_READ_TIMEOUT = 15     # 读取超时(秒)
-DEFAULT_TOTAL_TIMEOUT = 30    # 整体超时(秒)
-
-def _make_timeout(connect=None, read=None, total=None):
-    """返回 (connect, read) 元组，用于 requests 调用"""
-    return (
-        connect or DEFAULT_CONNECT_TIMEOUT,
-        read or DEFAULT_READ_TIMEOUT,
-    )
-
-def _make_total_timeout(total=None):
-    return total or DEFAULT_TOTAL_TIMEOUT
-
-
 # ========================= 源健康状态管理 =========================
 class SourceHealth:
     __slots__ = ('key', 'failures', 'last_ok', 'disabled', 'latency_ms')
@@ -204,71 +188,32 @@ class SourceHealth:
         self.latency_ms = 0
 
 
-# ========================= 智能缓存（支持LRU淘汰、动态TTL） =========================
-class SmartCache:
-    def __init__(self, ttl, max_size=500):
+# ========================= 简易内存缓存 =========================
+class SimpleCache:
+    def __init__(self, ttl):
         self.ttl = ttl
-        self.max_size = max_size
-        self._data = {}          # key -> (timestamp, value)
-        self._access_order = []  # LRU访问顺序，最近使用的在末尾
+        self._data = {}
         self._lock = Lock()
-
-    def _touch(self, key):
-        """把 key 移到访问队列末尾（最近使用）"""
-        with self._lock:
-            if key in self._access_order:
-                self._access_order.remove(key)
-            self._access_order.append(key)
 
     def get(self, key):
         with self._lock:
-            if key not in self._data:
-                return None
-            ts, value = self._data[key]
-            if time.time() - ts < self.ttl:
-                # 更新为有效，并移到LRU队列末尾
-                self._touch(key)
-                return value
-            else:
-                # 过期，删除
+            entry = self._data.get(key)
+            if entry and time.time() - entry[0] < self.ttl:
+                return entry[1]
+            if entry:
                 del self._data[key]
-                if key in self._access_order:
-                    self._access_order.remove(key)
         return None
 
     def set(self, key, value):
         with self._lock:
-            now = time.time()
-            # 如果已存在，直接更新时间和值
-            if key in self._data:
-                self._data[key] = (now, value)
-                self._touch(key)
-                return
-            # 超出容量，LRU淘汰最久未使用
-            if len(self._data) >= self.max_size and self._access_order:
-                old = self._access_order.pop(0)
-                if old in self._data:
-                    del self._data[old]
-            self._data[key] = (now, value)
-            self._access_order.append(key)
+            self._data[key] = (time.time(), value)
 
     def clear_expired(self):
         now = time.time()
         with self._lock:
-            expired = [k for k, (ts, _) in self._data.items() if now - ts >= self.ttl]
-            for k in expired:
+            keys = [k for k, (ts, _) in self._data.items() if now - ts >= self.ttl]
+            for k in keys:
                 del self._data[k]
-                if k in self._access_order:
-                    self._access_order.remove(k)
-
-    def get_stats(self):
-        """获取缓存统计信息（用于监控）"""
-        with self._lock:
-            return {
-                'size': len(self._data),
-                'max_size': self.max_size,
-                'utilization': len(self._data) / max(self.max_size, 1),
-            }
 
 
 # ========================= 主 Spider =========================
@@ -309,8 +254,8 @@ class Spider(Spider):
         self.allow_non_direct = self.cfg['allow_non_direct']
         self.aliases = self.cfg['category_aliases']
 
-        # 会话（全局 verify=False，启用连接池复用）
-        self.session = self._new_session()
+        # 会话（全局 verify=False）
+        self.session = requests.Session()
         self.session.headers.update({'User-Agent': UA})
         self.session.verify = False
 
@@ -318,11 +263,8 @@ class Spider(Spider):
         self.health = {s['key']: SourceHealth(s['key']) for s in self.sources}
         self._health_lock = Lock()
 
-        # 细粒度锁
-        self._cache_lock = Lock()
-
-        # 缓存（升级为智能缓存，支持LRU淘汰和动态TTL）
-        self.cache = SmartCache(self.cfg['cache_ttl'], max_size=self.cfg.get('cache_max_size', 500))
+        # 缓存
+        self.cache = SimpleCache(self.cfg['cache_ttl'])
 
         # 线程池
         self._executor = None
@@ -359,22 +301,6 @@ class Spider(Spider):
         except Exception:
             pass
 
-    def _new_session(self):
-        """创建带连接池的 requests Session，复用 TCP 连接提升并发性能"""
-        session = requests.Session()
-        adapter = requests.adapters.HTTPAdapter(
-            pool_connections=10,
-            pool_maxsize=20,
-            max_retries=0,  # 不自动重试，由上层控制
-            pool_block=False,
-        )
-        session.mount("http://", adapter)
-        session.mount("https://", adapter)
-        session.trust_env = False
-        session.headers.update({"User-Agent": UA})
-        session.verify = False
-        return session
-
     def __del__(self):
         self.destroy()
 
@@ -389,53 +315,34 @@ class Spider(Spider):
         """后台探测所有源并预热分类映射，通过 _probe_done 事件通知完成"""
         def probe(src):
             key = src['key']
-            # 使用统一前缀缓存键，与 _category_fetch 保持一致
-            cache_key = f"cat_{key}"
-            # 重试机制：网络抖动时多尝试几次，避免误判源不可用
-            success = False
-            for attempt in range(3):
-                try:
-                    t0 = time.time()
-                    r = self.session.get(
-                        src['api'].split('?', 1)[0],
-                        params={'ac': 'list', 'pg': 1},
-                        timeout=_make_timeout(), verify=False
-                    )
-                    latency = int((time.time() - t0) * 1000)
-                    if r.status_code == 200:
-                        success = True
-                        with self._health_lock:
-                            self.health[key].record_ok(latency)
-                        try:
-                            data = r.json()
-                            if isinstance(data, dict):
-                                with self._health_lock:
-                                    self._cat_meta_cache[cache_key] = {}
-                                    for item in data.get('class', []):
-                                        cat_name = item.get('type_name', '')
-                                        type_id = item.get('type_id', '')
-                                        if cat_name and type_id:
-                                            self._cat_meta_cache[cache_key][cat_name] = str(type_id)
-                                    self._cat_meta_ts[cache_key] = time.time()
-                        except Exception:
-                            pass
-                        break  # 成功则跳出重试循环
-                    else:
-                        # 非 200 状态码视为一次失败尝试，继续重试
-                        if attempt < 2:
-                            time.sleep(0.5 * (attempt + 1))
-                            continue
-                        with self._health_lock:
-                            self.health[key].record_fail()
-                except Exception:
-                    # 报错则继续重试
-                    if attempt < 2:
-                        time.sleep(0.5 * (attempt + 1))
-                        continue
+            try:
+                t0 = time.time()
+                r = self.session.get(
+                    src['api'].split('?', 1)[0],
+                    params={'ac': 'list', 'pg': 1},
+                    timeout=3, verify=False
+                )
+                latency = int((time.time() - t0) * 1000)
+                if r.status_code == 200:
+                    with self._health_lock:
+                        self.health[key].record_ok(latency)
+                    try:
+                        data = r.json()
+                        if isinstance(data, dict):
+                            with self._health_lock:
+                                self._cat_meta_cache[key] = {}
+                                for item in data.get('class', []):
+                                    cat_name = item.get('type_name', '')
+                                    type_id = item.get('type_id', '')
+                                    if cat_name and type_id:
+                                        self._cat_meta_cache[key][cat_name] = str(type_id)
+                                self._cat_meta_ts[key] = time.time()
+                    except Exception:
+                        pass
+                else:
                     with self._health_lock:
                         self.health[key].record_fail()
-            # 如果 3 次都失败，才记为失败（避免网络抖动误判）
-            if not success:
+            except Exception:
                 with self._health_lock:
                     self.health[key].record_fail()
 
@@ -483,15 +390,12 @@ class Spider(Spider):
     def _fetch(self, source, retry=True, timeout=None, **params):
         attempts = self.max_retries if retry else 1
         api = source['api'].split('?', 1)[0]
-        timeout_tuple = _make_timeout() if timeout is None else (
-            timeout if isinstance(timeout, tuple) else (timeout, timeout)
-        )
 
         for attempt in range(attempts):
             try:
                 t0 = time.time()
                 r = self.session.get(api, params=params,
-                                     timeout=timeout_tuple, verify=False)
+                                     timeout=timeout or self.timeout, verify=False)
                 if r.status_code == 200:
                     j = r.json()
                     if isinstance(j, dict):
@@ -514,20 +418,14 @@ class Spider(Spider):
         futures = {}
         for k, fn in jobs:
             futures[executor.submit(fn)] = k
-        # 整体超时控制：防止任意卡死
-        total_timeout = _make_total_timeout(self.timeout + 2)
-        done, not_done = concurrent.futures.wait(futures, timeout=total_timeout)
-        # 取消未完成的任务
-        for fut in not_done:
-            fut.cancel()
-        for fut in done:
+        for fut in concurrent.futures.as_completed(futures):
             k = futures[fut]
             try:
-                results[k] = fut.result(timeout=0)
+                results[k] = fut.result(timeout=self.timeout + 2)
             except Exception:
                 results[k] = None
-        if early_return and len([v for v in results.values() if v and v.get('list')]) >= early_return:
-            pass  # 已经有足够结果
+            if early_return and len([v for v in results.values() if v and v.get('list')]) >= early_return:
+                break
         return results
 
     # ---------- 缓存包装 ----------
@@ -552,16 +450,12 @@ class Spider(Spider):
 
 # ---------- 首页 ----------
     def homeContent(self, filter):
-        # 只在首页展示热门分类的筛选器，其它分类点击时再加载（懒加载）
-        hot_categories = ['电影', '国产剧', '短剧', '欧美剧', '动漫']  # 可配置的热门分类
         filters = {}
-        for cat in hot_categories:
-            if cat in CATEGORY_SUBS:
-                value = [{'n': '全部', 'v': ''}] + [{'n': s, 'v': s} for s in CATEGORY_SUBS[cat]]
-                filters[cat] = [{'key': 'class', 'name': '类型', 'value': value}]
-
+        for cat, subs in CATEGORY_SUBS.items():
+            value = [{'n': '全部', 'v': ''}] + [{'n': s, 'v': s} for s in subs]
+            filters[cat] = [{'key': 'class', 'name': '类型', 'value': value}]
         result = {
-            'class': [{'type_id': n, 'type_name': n} for n in self._categories[:5]],  # 只展示前5个
+            'class': [{'type_id': n, 'type_name': n} for n in self._categories],
             'list': self._home_list(),
             'filters': filters,
         }
@@ -630,8 +524,7 @@ class Spider(Spider):
             if extend and isinstance(extend, dict):
                 sub = extend.get('class', '')
                 if sub:
-                    # 通过别名映射：子分类→主分类，确保能在 _cat_meta_cache 中命中
-                    cat_name = self.aliases.get(sub, sub)
+                    cat_name = sub
 
             page = int(pg) if str(pg).isdigit() else 1
             # 获取所有可用源（按延迟排序）
@@ -695,9 +588,9 @@ class Spider(Spider):
     def _category_fetch(self, source, cat_name, pg):
         key = source['key']
         now = time.time()
-        # 使用源 key 前缀区分不同源的缓存，避免互相干扰
-        meta_cache = self._cat_meta_cache.get(f"cat_{key}", {})
-        meta_ts = self._cat_meta_ts.get(f"cat_{key}", 0)
+        # 检查元数据缓存（TTL 3600秒）
+        meta_cache = self._cat_meta_cache.get(key, {})
+        meta_ts = self._cat_meta_ts.get(key, 0)
         if cat_name in meta_cache and now - meta_ts < 3600:
             src_tid = meta_cache[cat_name]
         else:
@@ -711,11 +604,11 @@ class Spider(Spider):
                     break
             if not src_tid:
                 return None
-            # 更新缓存（使用前缀键）
-            if f"cat_{key}" not in self._cat_meta_cache:
-                self._cat_meta_cache[f"cat_{key}"] = {}
-            self._cat_meta_cache[f"cat_{key}"][cat_name] = src_tid
-            self._cat_meta_ts[f"cat_{key}"] = now
+            # 更新缓存
+            if key not in self._cat_meta_cache:
+                self._cat_meta_cache[key] = {}
+            self._cat_meta_cache[key][cat_name] = src_tid
+            self._cat_meta_ts[key] = now
         result = self._fetch(source, retry=False, timeout=self.aux_timeout,
                              ac='detail', t=src_tid, pg=pg)
         if result and not result.get('list'):
@@ -731,7 +624,7 @@ class Spider(Spider):
             if not sources:
                 return {'list': [], 'page': page}
 
-            jobs = [(s['key'], lambda s=s: self._fetch(s, retry=False, timeout=self.aux_timeout, ac='list', wd=key, pg=page))
+            jobs = [(s['key'], lambda s=s: self._fetch(s, retry=False, timeout=3, ac='list', wd=key, pg=page))
                     for s in sources]
             data = self._parallel(jobs, early_return=5)
 
@@ -795,41 +688,26 @@ class Spider(Spider):
             is_search = vid.startswith('search_')
             raw = vid.replace('search_', '')
             key, _, real_id = raw.partition(':')
-            # real_id 可能是空字符串（当 vid 完全是 key 时），或实际 ID/名称
-            if not key or key not in {s['key'] for s in self.sources}:
+            if not real_id or key not in {s['key'] for s in self.sources}:
                 return {'list': []}
 
             # 先获取主源影片名（用于搜索其他源）
             main_src = next((s for s in self.sources if s['key'] == key), None)
             if not main_src:
                 return {'list': []}
-
-            # 当 real_id 为空时，直接进入搜索兜底（按视频名称搜索，不使用ID）
-            # 当 real_id 有值时，直接用 ID 查询
-            if not real_id:
-                # 从 vid 中提取实际的视频名称部分（去除 search_ 前缀和 source key）
-                # vid 形如 "search_cj.lziapi.com:12345"，需要解析出显示名称
-                search_name = vid  # fallback: 用完整vid作为搜索关键字
-            else:
-                search_name = real_id
-            # 当 real_id 为空时，尝试用主源 detail 接口；不为空时直接用 ID 查询
-            if not real_id:
-                j = None  # 主源 detail 跳过，改由后面的搜索兜底
-            else:
-                j = self._fetch(main_src, ac='detail', ids=real_id)
+            j = self._fetch(main_src, ac='detail', ids=real_id)
 
             # 主源失败时，用名称搜索其他源兜底
             if not j or not j.get('list'):
                 for s in self.sources:
                     if s['key'] == key:
                         continue
-                    # 搜索时始终使用视频名称关键字，不使用ID
                     j = self._fetch(s, retry=False, timeout=self.aux_timeout,
-                                    ac='list', wd=search_name)
+                                    ac='list', wd=real_id)
                     if j and j.get('list'):
-                        # 找到同名影片 - 比较视频名称
+                        # 找到同名影片
                         for v in j['list']:
-                            if _same_name(_clean(v.get('vod_name', '')), search_name):
+                            if _same_name(_clean(v.get('vod_name', '')), real_id):
                                 j = {'list': [v]}
                                 key = s['key']
                                 break
@@ -985,9 +863,6 @@ class Spider(Spider):
                 if parsed.scheme and parsed.hostname:
                     referer = f"{parsed.scheme}://{parsed.hostname}/"
                     header['Referer'] = referer
-                    # 补充 Origin，解决 CDN（特别是 CF 防护站点）的跨域拦截
-                    origin = f"{parsed.scheme}://{parsed.hostname}"
-                    header['Origin'] = origin
             except Exception:
                 pass
             if _is_direct(url, self.allowed_exts):
