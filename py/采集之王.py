@@ -82,7 +82,12 @@ DEFAULT_CFG = {
         # 欧美剧
         "欧美剧": "欧美剧", "美剧": "欧美剧", "英剧": "欧美剧",
 
-        
+        # 伦理片（补充细分）
+        "伦理片": "伦理片",
+        "日韩伦理": "伦理片",
+        "三级伦理": "伦理片",
+        "三级片": "伦理片",
+        "大陆伦理": "伦理片",
     },
 
     # 源列表（硬编码固定源）
@@ -150,7 +155,7 @@ def _is_blocked(name):
 # 全局常用分类（可通过 cfg 覆盖）
 CATEGORIES = [
     '电影', '国产剧', '港台剧', '动漫', '综艺',
-    '短剧', '日韩剧', '欧美剧'
+    '短剧', '日韩剧', '欧美剧','伦理片'
 
 ]
 
@@ -263,8 +268,12 @@ class Spider(Spider):
         self.health = {s['key']: SourceHealth(s['key']) for s in self.sources}
         self._health_lock = Lock()
 
-        # 缓存
-        self.cache = SimpleCache(self.cfg['cache_ttl'])
+        # 缓存（保持跨 init 调用持久化，避免分类切换丢失缓存）
+        if not hasattr(self, 'cache') or self.cache is None:
+            self.cache = SimpleCache(self.cfg['cache_ttl'])
+        else:
+            # 更新 TTL（以防配置变更）
+            self.cache.ttl = self.cfg['cache_ttl']
 
         # 线程池
         self._executor = None
