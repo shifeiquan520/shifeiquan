@@ -155,26 +155,7 @@
     },  
 
 	
-{
-      "key": "鸣泉专线1",
-      "name": "鸣泉专线1",
-      "type": 3,
-      "api": "./py/鸣泉专线.py",
-      "searchable": 1,
-      "quickSearch": 1,
-      "filterable": 1,
-      "timeout": 60
-    }, 
-	 {
-      "key": "梦专线1",
-      "name": "梦专线1",
-      "type": 3,
-      "api": "./py/衔梦专线.py",
-      "searchable": 1,
-      "quickSearch": 1,
-      "filterable": 1,
-      "timeout": 60
-    },  
+
 	 
  {
       "name": "荐片影视",
