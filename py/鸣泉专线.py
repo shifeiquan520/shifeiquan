@@ -32,6 +32,9 @@ class Spider(Spider):
     def close(self):
         self.destroy()
 
+    def action(self, action):
+        pass
+
     HOST = "http://172.247.46.34:12345/nmtq.php"
     PUB = """-----BEGIN PUBLIC KEY-----
 MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAsTLKMTqXLYZwkLLTiW9K
@@ -136,3 +139,6 @@ wwIDAQAB
         except:
             pass
         return {"parse": 0, "url": "", "header": ""}
+
+    def localProxy(self, param):
+        return [200, "video/MP2T", b"", ""]
