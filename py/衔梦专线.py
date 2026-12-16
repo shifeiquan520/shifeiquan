@@ -1,11 +1,9 @@
 # -*- coding: utf-8 -*-
-import sys
-import json
-import time
-import uuid
-import random
-import base64
-import requests
+"""
+衔梦专线 - 完整版：homeContent 取真实分类、请求带调试日志、异常不再全吞
+api: "./lib/xnm.py"
+"""
+import sys, json, time, uuid, random, base64, requests
 
 try:
     from base.spider import Spider
@@ -14,26 +12,14 @@ except ImportError:
         pass
 
 class Spider(Spider):
-    def getName(self):
-        return "衔梦专线"
-
-    def init(self, extend=""):
-        pass
-
-    def isVideoFormat(self, url):
-        return False
-
-    def manualVideoCheck(self):
-        return False
-
-    def destroy(self):
-        pass
-
-    def close(self):
-        self.destroy()
-
-    def action(self, action):
-        pass
+    def getName(self): return "衔梦专线"
+    def init(self, extend=""): pass
+    def isVideoFormat(self, url): return False
+    def manualVideoCheck(self): return False
+    def destroy(self): pass
+    def close(self): self.destroy()
+    def action(self, action): pass
+    def localProxy(self, param): return [200, "video/MP2T", b"", ""]
 
     HOST = "http://198.16.32.138:12345/nxnm.php"
     PUB = """-----BEGIN PUBLIC KEY-----
@@ -92,40 +78,92 @@ wwIDAQAB
         uid = uuid.uuid4().hex.upper()
         return {"country": "CN", "vName": self.VERSION, "cpuId": "MT6893Z%2FCZA", "young": 0, "facturer": "HUAWEI", "pkg": self.PKG, "uuid": uid, "resolution": "1080x2272", "mac": "02%3A00%3A00%3A00%3A00%3A00", "abid": self.ABID, "model": "LDPlayer", "plat": "android", "udid": uid, "dpi": "440", "net": "1", "lang": "zh", "brand": "HUAWEI", "density": "2.75", "appName": self.APPNAME, "cpu": "arm64-v8a", "chid": "10000", "carrier": "%E7%A7%BB%E5%8A%A8", "_vOsCode": "25", "vOs": "7.1.2", "v": 1, "tenantId": "", "vApp": self.V_APP, "device": 0, "androidID": "0123456789abcdef"}
 
-    def _req(self, ep, payload):
+    def _req(self, ep, payload, desc=""):
         try:
             url = self.HOST + ep
             h = self._build_headers(payload)
             r = requests.post(url, headers=h, data=b"", timeout=10, verify=False)
-            if r.status_code == 200 and 'json' in r.headers.get('Content-Type', '').lower():
-                return r.json()
-        except:
-            pass
+            print(f"[衔梦专线] {desc} {ep} status={r.status_code} ct={r.headers.get('Content-Type')}", file=sys.stderr)
+            if r.status_code == 200:
+                ct = r.headers.get('Content-Type', '').lower()
+                if 'json' in ct:
+                    data = r.json()
+                    print(f"[衔梦专线] {desc} response keys={list(data.keys()) if isinstance(data, dict) else 'non-dict'}", file=sys.stderr)
+                    return data
+                else:
+                    print(f"[衔梦专线] {desc} non-json response len={len(r.content)}", file=sys.stderr)
+                    return r.content
+        except Exception as e:
+            print(f"[衔梦专线] {desc} {ep} ERROR: {e}", file=sys.stderr)
         return {}
 
     def homeContent(self, filter):
-        return {"class": [{"type_id": "20", "type_name": "电影"}, {"type_id": "30", "type_name": "电视剧"}], "filters": {}}
+        p = self._dev()
+        p["orderBy"] = "type_id"
+        data = self._req("/api/v3/drama/getCategory", p, "homeContent/getCategory")
+        classes = []
+        if isinstance(data, dict):
+            for key in ("data", "list", "categories", "types"):
+                if key in data and isinstance(data[key], list):
+                    for item in data[key]:
+                        if isinstance(item, dict):
+                            tid = str(item.get("type_id") or item.get("id") or item.get("tid") or "")
+                            tname = item.get("type_name") or item.get("name") or item.get("title") or ""
+                            if tid and tname:
+                                classes.append({"type_id": tid, "type_name": tname})
+                    if classes:
+                        break
+        if not classes:
+            classes = [{"type_id": "20", "type_name": "电影"}, {"type_id": "30", "type_name": "电视剧"}]
+        return {"class": classes, "filters": {}}
 
     def homeVideoContent(self):
         return {"list": []}
 
     def categoryContent(self, tid, pg, filter, extend):
         p = self._dev()
-        p.update({"pagesize": "21", "typeId1": tid, "page": pg, "vodOrderBy": (extend or {}).get("extend_sort", "最新"), "vodArea": (extend or {}).get("area", ""), "vodLang": (extend or {}).get("lang", ""), "vodClass": (extend or {}).get("class", ""), "vodYear": (extend or {}).get("year", "")})
-        self._req("/api/proto/v5/drama/category", p)
-        return {"list": [], "page": int(pg), "pagecount": 1, "limit": 21, "total": 0}
+        p.update({"pagesize": "21", "typeId1": tid, "page": pg,
+                  "vodOrderBy": (extend or {}).get("extend_sort", "最新"),
+                  "vodArea": (extend or {}).get("area", ""),
+                  "vodLang": (extend or {}).get("lang", ""),
+                  "vodClass": (extend or {}).get("class", ""),
+                  "vodYear": (extend or {}).get("year", "")})
+        data = self._req("/api/proto/v5/drama/category", p, f"categoryContent[tid={tid},pg={pg}]")
+        videos = []
+        if isinstance(data, dict):
+            for key in ("data", "list", "videos", "items"):
+                if key in data and isinstance(data[key], list):
+                    videos = data[key]
+                    break
+        return {"list": videos, "page": int(pg), "pagecount": 1, "limit": 21, "total": len(videos)}
 
     def detailContent(self, ids):
         p = self._dev()
         p["id"] = ids[0] if ids else ""
-        self._req("/api/proto/v5/drama/getDetail", p)
-        return {"list": []}
+        data = self._req("/api/proto/v5/drama/getDetail", p, f"detailContent[id={p['id']}]")
+        videos = []
+        if isinstance(data, dict):
+            for key in ("data", "list", "info", "detail"):
+                if key in data:
+                    val = data[key]
+                    if isinstance(val, list):
+                        videos = val
+                    elif isinstance(val, dict):
+                        videos = [val]
+                    break
+        return {"list": videos}
 
     def searchContent(self, key, quick, pg="1"):
         p = self._dev()
         p.update({"searchKeys": key, "page": pg, "pagesize": "21"})
-        self._req("/api/proto/v5/drama/search", p)
-        return {"list": [], "page": int(pg), "pagecount": 1, "limit": 21, "total": 0}
+        data = self._req("/api/proto/v5/drama/search", p, f"searchContent[key={key},pg={pg}]")
+        videos = []
+        if isinstance(data, dict):
+            for k in ("data", "list", "videos", "items"):
+                if k in data and isinstance(data[k], list):
+                    videos = data[k]
+                    break
+        return {"list": videos, "page": int(pg), "pagecount": 1, "limit": 21, "total": len(videos)}
 
     def playerContent(self, flag, id, vipFlags):
         if any(id.lower().endswith(e) for e in (".mp4",".m3u8",".flv",".mkv",".avi",".ts",".mov",".mpd",".m4a",".wmv")):
@@ -135,10 +173,7 @@ wwIDAQAB
             p = self._dev()
             if info.get("vodPlayFrom"): p["vodPlayFrom"] = info["vodPlayFrom"]
             if info.get("playUrl"): p["playUrl"] = info["playUrl"]
-            self._req("/api/proto/v5/videoUsableUrl", p)
-        except:
-            pass
+            self._req("/api/proto/v5/videoUsableUrl", p, f"playerContent[id={id}]")
+        except Exception as e:
+            print(f"[衔梦专线] playerContent ERROR: {e}", file=sys.stderr)
         return {"parse": 0, "url": "", "header": ""}
-
-    def localProxy(self, param):
-        return [200, "video/MP2T", b"", ""]
