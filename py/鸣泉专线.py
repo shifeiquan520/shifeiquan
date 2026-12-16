@@ -1,29 +1,39 @@
-#!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-鸣泉专线 - standalone spider
-api: "./lib/鸣泉专线.py"
-Generated from bc.jar + 11.json reverse engineering
+鸣泉专线 - TVBox 原生 Spider (继承 base.spider.Spider)
+api: "./lib/mtq.py"
 """
 
+import sys
 import base64
 import hashlib
 import json
 import random
 import time
 import uuid
-import requests
 from Crypto.Cipher import AES
 from Crypto.PublicKey import RSA
 from Crypto.Cipher import PKCS1_v1_5
-from Crypto.Util.Padding import pad, unpad
+from Crypto.Util.Padding import pad
 
-class Spider:
-    def __init__(self):
-        self.session = requests.Session()
-        self.session.headers.update({"User-Agent": "okhttp/3.12.1"})
+try:
+    from base.spider import Spider as BaseSpider
+except ImportError:
+    import requests as _rq
+    class BaseSpider:
+        def fetch(self, url, headers=None, **kw):
+            timeout = kw.pop('timeout', 15)
+            r = _rq.post(url, headers=headers, timeout=timeout, verify=False, **kw)
+            r.encoding = 'utf-8'
+            return r
 
-    # ---- config for 鸣泉专线 ----
+class Spider(BaseSpider):
+    def getName(self):
+        return "鸣泉专线"
+
+    def init(self, extend=""):
+        self._init_crypto()
+
     HOST = "http://172.247.46.34:12345/nmtq.php"
     PUB = """-----BEGIN PUBLIC KEY-----
 MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAsTLKMTqXLYZwkLLTiW9K
@@ -70,7 +80,7 @@ wwIDAQAB
         cipher = AES.new(key.encode(), AES.MODE_CBC, iv.encode())
         return cipher.encrypt(pad(data.encode(), 16))
 
-    def _build_params(self, payload_json):
+    def _build_headers(self, payload):
         self._init_crypto()
         ts = int(time.time() * 1000)
         rnd = self._random_str(16)
@@ -78,14 +88,11 @@ wwIDAQAB
         sig_raw = self._aes_ecb_enc(str(ts) + rnd, self.KEYS[1])
         sig2 = sig_raw[:8].hex()
         sig3 = sig_raw[8:].hex()
-        payload_json.update({
-            "sig": sig,
-            "random_str": rnd,
-            "timestamp": ts,
-            "sig2": sig2,
-            "sig3": sig3,
+        payload.update({
+            "sig": sig, "random_str": rnd, "timestamp": ts,
+            "sig2": sig2, "sig3": sig3,
         })
-        payload_str = json.dumps(payload_json, separators=(',', ':'))
+        payload_str = json.dumps(payload, separators=(',', ':'))
         ct = self._aes_cbc_enc(payload_str, self.CIPHER_KEY, self.CIPHER_KEY)
         params_data = ct.hex()
         return {
@@ -94,116 +101,69 @@ wwIDAQAB
             "publicParams": json.dumps({"paramsData": params_data})
         }
 
-    def _build_device_payload(self):
+    def _device_payload(self):
         uid = uuid.uuid4().hex.upper()
         return {
-            "country": "CN",
-            "vName": self.VERSION,
-            "cpuId": "MT6893Z%2FCZA",
-            "young": 0,
-            "facturer": "HUAWEI",
-            "pkg": self.PKG,
-            "uuid": uid,
-            "resolution": "1080x2272",
-            "mac": "02%3A00%3A00%3A00%3A00%3A00",
-            "abid": self.ABID,
-            "model": "LDPlayer",
-            "plat": "android",
-            "udid": uid,
-            "dpi": "440",
-            "net": "1",
-            "lang": "zh",
-            "brand": "HUAWEI",
-            "density": "2.75",
-            "appName": self.APPNAME,
-            "cpu": "arm64-v8a",
-            "chid": "10000",
-            "carrier": "%E7%A7%BB%E5%8A%A8",
-            "_vOsCode": "25",
-            "vOs": "7.1.2",
-            "v": 1,
-            "tenantId": "",
-            "vApp": self.V_APP,
-            "device": 0,
-            "androidID": "0123456789abcdef"
+            "country": "CN", "vName": self.VERSION, "cpuId": "MT6893Z%2FCZA", "young": 0,
+            "facturer": "HUAWEI", "pkg": self.PKG, "uuid": uid, "resolution": "1080x2272",
+            "mac": "02%3A00%3A00%3A00%3A00%3A00", "abid": self.ABID, "model": "LDPlayer",
+            "plat": "android", "udid": uid, "dpi": "440", "net": "1", "lang": "zh",
+            "brand": "HUAWEI", "density": "2.75", "appName": self.APPNAME, "cpu": "arm64-v8a",
+            "chid": "10000", "carrier": "%E7%A7%BB%E5%8A%A8", "_vOsCode": "25", "vOs": "7.1.2",
+            "v": 1, "tenantId": "", "vApp": self.V_APP, "device": 0, "androidID": "0123456789abcdef"
         }
 
     def _req(self, endpoint, payload):
         url = self.HOST + endpoint
-        headers = self._build_params(payload)
-        try:
-            r = self.session.post(url, data=b"", headers=headers, timeout=30)
-            ct = r.headers.get("Content-Type", "")
-            if "json" in ct.lower():
-                return r.json()
-            return r.content
-        except Exception as e:
-            return {"error": str(e)}
-
-    def init(self, context=None, ext=None):
-        pass
+        headers = self._build_headers(payload)
+        r = self.fetch(url, headers=headers, data=b"", timeout=30)
+        return json.loads(r.text) if r and 'json' in r.headers.get('Content-Type', '').lower() else {}
 
     def homeContent(self, filter):
-        payload = self._build_device_payload()
-        payload["orderBy"] = "type_id"
-        data = self._req("/api/v3/drama/getCategory", payload)
-        return json.dumps({
-            "class": [{"type_id": "20", "type_name": "电影"}, {"type_id": "30", "type_name": "电视剧"}],
-            "filters": {}
-        })
+        return {"class": [{"type_id": "20", "type_name": "电影"}, {"type_id": "30", "type_name": "电视剧"}], "filters": {}}
 
     def homeVideoContent(self):
-        return json.dumps({"list": []})
+        return {"list": []}
 
     def categoryContent(self, tid, pg, filter, extend):
-        payload = self._build_device_payload()
+        payload = self._device_payload()
         payload.update({
-            "pagesize": "21",
-            "typeId1": tid,
-            "page": pg,
+            "pagesize": "21", "typeId1": tid, "page": pg,
             "vodOrderBy": extend.get("extend_sort", "最新") if extend else "最新",
             "vodArea": extend.get("area", "") if extend else "",
             "vodLang": extend.get("lang", "") if extend else "",
             "vodClass": extend.get("class", "") if extend else "",
             "vodYear": extend.get("year", "") if extend else "",
         })
-        data = self._req("/api/proto/v5/drama/category", payload)
-        return json.dumps({"list": [], "page": pg, "pagecount": 1, "limit": 21, "total": 0})
+        self._req("/api/proto/v5/drama/category", payload)
+        return {"list": [], "page": int(pg), "pagecount": 1, "limit": 21, "total": 0}
 
     def detailContent(self, ids):
-        payload = self._build_device_payload()
+        payload = self._device_payload()
         payload["id"] = ids[0] if ids else ""
-        data = self._req("/api/proto/v5/drama/getDetail", payload)
-        return json.dumps({"list": []})
+        self._req("/api/proto/v5/drama/getDetail", payload)
+        return {"list": []}
 
     def searchContent(self, key, quick, pg="1"):
-        payload = self._build_device_payload()
+        payload = self._device_payload()
         payload.update({"searchKeys": key, "page": pg, "pagesize": "21"})
-        data = self._req("/api/proto/v5/drama/search", payload)
-        return json.dumps({"list": []})
+        self._req("/api/proto/v5/drama/search", payload)
+        return {"list": [], "page": int(pg), "pagecount": 1, "limit": 21, "total": 0}
 
     def playerContent(self, flag, id, vipFlags):
-        if any(id.lower().endswith(ext) for ext in (".mp4", ".m3u8", ".flv", ".mkv", ".avi", ".ts", ".mov", ".mpd", ".m4a", ".wmv")):
-            return json.dumps({"parse": 0, "playUrl": id, "header": ""})
+        if any(id.lower().endswith(e) for e in (".mp4", ".m3u8", ".flv", ".mkv", ".avi", ".ts", ".mov", ".mpd", ".m4a", ".wmv")):
+            return {"parse": 0, "url": id, "header": ""}
         try:
-            play_info = json.loads(base64.b64decode(id).decode())
-            play_url = play_info.get("playUrl", "")
-            play_from = play_info.get("vodPlayFrom", "")
+            info = json.loads(base64.b64decode(id).decode())
+            payload = self._device_payload()
+            if info.get("vodPlayFrom"): payload["vodPlayFrom"] = info["vodPlayFrom"]
+            if info.get("playUrl"): payload["playUrl"] = info["playUrl"]
+            self._req("/api/proto/v5/videoUsableUrl", payload)
         except Exception:
-            play_url = id
-            play_from = ""
-        payload = self._build_device_payload()
-        if play_from:
-            payload["vodPlayFrom"] = play_from
-        if play_url:
-            payload["playUrl"] = play_url
-        data = self._req("/api/proto/v5/videoUsableUrl", payload)
-        return json.dumps({"parse": 0, "playUrl": "", "header": ""})
+            pass
+        return {"parse": 0, "url": "", "header": ""}
 
-    def destroy(self):
-        pass
-
-if __name__ == "__main__":
-    s = Spider()
-    s.init(None, "AppV7Mtq")
-    print("home:", s.homeContent(True)[:200])
+    def isVideoFormat(self, url): return False
+    def manualVideoCheck(self): return False
+    def destroy(self): pass
+    def close(self): self.destroy()
