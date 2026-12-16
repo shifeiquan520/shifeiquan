@@ -156,10 +156,10 @@
 
 	
 {
-      "key": "浮舟专线1",
-      "name": "浮舟专线1",
+      "key": "鸣泉专线1",
+      "name": "鸣泉专线1",
       "type": 3,
-      "api": "./py/浮舟专线.py",
+      "api": "./py/鸣泉专线.py",
       "searchable": 1,
       "quickSearch": 1,
       "filterable": 1,
