@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 """
-鸣泉专线 - TVBox 原生 Spider (继承 base.spider.Spider)
+鸣泉专线 - TVBox 原生 Spider (修复版：homeContent 无网络、请求带超时兜底)
 api: "./lib/mtq.py"
 """
 
@@ -11,6 +11,7 @@ import json
 import random
 import time
 import uuid
+import traceback
 from Crypto.Cipher import AES
 from Crypto.PublicKey import RSA
 from Crypto.Cipher import PKCS1_v1_5
@@ -18,14 +19,17 @@ from Crypto.Util.Padding import pad
 
 try:
     from base.spider import Spider as BaseSpider
+    _HAS_BASE = True
 except ImportError:
+    _HAS_BASE = False
     import requests as _rq
     class BaseSpider:
         def fetch(self, url, headers=None, **kw):
-            timeout = kw.pop('timeout', 15)
-            r = _rq.post(url, headers=headers, timeout=timeout, verify=False, **kw)
-            r.encoding = 'utf-8'
-            return r
+            timeout = kw.pop('timeout', 10)
+            data = kw.pop('data', None)
+            if data is not None:
+                return _rq.post(url, headers=headers, data=data, timeout=timeout, verify=False, **kw)
+            return _rq.get(url, headers=headers, timeout=timeout, verify=False, **kw)
 
 class Spider(BaseSpider):
     def getName(self):
@@ -33,6 +37,7 @@ class Spider(BaseSpider):
 
     def init(self, extend=""):
         self._init_crypto()
+        self._log("init done")
 
     HOST = "http://172.247.46.34:12345/nmtq.php"
     PUB = """-----BEGIN PUBLIC KEY-----
@@ -54,6 +59,12 @@ wwIDAQAB
     V_APP = "103"
     CIPHER_KEY = "ed5fdsgucxumegqa"
     _e = None
+
+    def _log(self, msg):
+        try:
+            print(f"[鸣泉专线] {msg}")
+        except:
+            pass
 
     def _init_crypto(self):
         if self._e is None:
@@ -88,10 +99,7 @@ wwIDAQAB
         sig_raw = self._aes_ecb_enc(str(ts) + rnd, self.KEYS[1])
         sig2 = sig_raw[:8].hex()
         sig3 = sig_raw[8:].hex()
-        payload.update({
-            "sig": sig, "random_str": rnd, "timestamp": ts,
-            "sig2": sig2, "sig3": sig3,
-        })
+        payload.update({"sig": sig, "random_str": rnd, "timestamp": ts, "sig2": sig2, "sig3": sig3})
         payload_str = json.dumps(payload, separators=(',', ':'))
         ct = self._aes_cbc_enc(payload_str, self.CIPHER_KEY, self.CIPHER_KEY)
         params_data = ct.hex()
@@ -113,11 +121,29 @@ wwIDAQAB
             "v": 1, "tenantId": "", "vApp": self.V_APP, "device": 0, "androidID": "0123456789abcdef"
         }
 
-    def _req(self, endpoint, payload):
+    def _safe_post(self, endpoint, payload):
         url = self.HOST + endpoint
         headers = self._build_headers(payload)
-        r = self.fetch(url, headers=headers, data=b"", timeout=30)
-        return json.loads(r.text) if r and 'json' in r.headers.get('Content-Type', '').lower() else {}
+        try:
+            r = self.fetch(url, headers=headers, data=b"", timeout=8)
+            if r and r.status_code == 200:
+                ct = r.headers.get('Content-Type', '').lower()
+                if 'json' in ct:
+                    return r.json()
+                return r.content
+        except Exception as e:
+            self._log(f"fetch failed: {e}")
+        try:
+            import requests
+            r = requests.post(url, headers=headers, data=b"", timeout=(5, 10), verify=False)
+            if r.status_code == 200:
+                ct = r.headers.get('Content-Type', '').lower()
+                if 'json' in ct:
+                    return r.json()
+                return r.content
+        except Exception as e:
+            self._log(f"requests failed: {e}")
+        return {}
 
     def homeContent(self, filter):
         return {"class": [{"type_id": "20", "type_name": "电影"}, {"type_id": "30", "type_name": "电视剧"}], "filters": {}}
@@ -135,19 +161,19 @@ wwIDAQAB
             "vodClass": extend.get("class", "") if extend else "",
             "vodYear": extend.get("year", "") if extend else "",
         })
-        self._req("/api/proto/v5/drama/category", payload)
+        self._safe_post("/api/proto/v5/drama/category", payload)
         return {"list": [], "page": int(pg), "pagecount": 1, "limit": 21, "total": 0}
 
     def detailContent(self, ids):
         payload = self._device_payload()
         payload["id"] = ids[0] if ids else ""
-        self._req("/api/proto/v5/drama/getDetail", payload)
+        self._safe_post("/api/proto/v5/drama/getDetail", payload)
         return {"list": []}
 
     def searchContent(self, key, quick, pg="1"):
         payload = self._device_payload()
         payload.update({"searchKeys": key, "page": pg, "pagesize": "21"})
-        self._req("/api/proto/v5/drama/search", payload)
+        self._safe_post("/api/proto/v5/drama/search", payload)
         return {"list": [], "page": int(pg), "pagecount": 1, "limit": 21, "total": 0}
 
     def playerContent(self, flag, id, vipFlags):
@@ -158,7 +184,7 @@ wwIDAQAB
             payload = self._device_payload()
             if info.get("vodPlayFrom"): payload["vodPlayFrom"] = info["vodPlayFrom"]
             if info.get("playUrl"): payload["playUrl"] = info["playUrl"]
-            self._req("/api/proto/v5/videoUsableUrl", payload)
+            self._safe_post("/api/proto/v5/videoUsableUrl", payload)
         except Exception:
             pass
         return {"parse": 0, "url": "", "header": ""}
