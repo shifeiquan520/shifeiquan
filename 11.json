@@ -62,16 +62,7 @@
         "ratio": 1.597
       }
     }, 
-	 {
-  "key": "音乐",
-  "name": "音乐",
-  "type": 3,
-  "api": "./py/音乐.py",
-  "searchable": 1,
-  "quickSearch": 1,
-  "filterable": 1,
-  "timeout": 60
-},
+	
 
 {
   "key": "斗鱼直播",
