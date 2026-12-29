@@ -115,8 +115,8 @@ class Spider(Spider):
     def _get_play_url(self, room_id):
         """获取斗鱼真实播放地址 - 单代理版本"""
 
-        # 单代理: https://live.ottiptv.cc/douyu/
-        return "https://live.ottiptv.cc/douyu/" + str(room_id)
+        # 单代理: https://live.metshop.top/douyu/
+        return "https://live.metshop.top/douyu/" + str(room_id)
 
     def homeContent(self, filter):
         result = {
