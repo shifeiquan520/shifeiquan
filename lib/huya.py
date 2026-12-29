@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 """
-虎牙直播 - 影视仓插件（严格对齐 JS 版签名算法）
+虎牙直播 - 影视仓插件（单代理直播）
 支持：分类浏览、直播间列表、播放地址获取
 """
 
@@ -8,8 +8,6 @@ import json
 import re
 import time
 import warnings
-import hashlib
-import base64
 from urllib.parse import unquote, urlparse
 
 import requests
@@ -120,135 +118,11 @@ class Spider(Spider):
                 time.sleep(0.5 * (attempt + 1))
         return None
 
-    # ===== 核心签名算法：严格移植 JS 版 getRealUrl =====
-    def _get_real_flv_url(self, live_url):
-        """
-        JS 逻辑：
-        1. let [i, b] = live_url.split('?');
-        2. let r = i.split('/').pop();
-        3. let s = r.replace(/\.(flv|m3u8)/, '');
-        4. let c_tmp = b.split('&').filter(n => n);
-        5. 前3个参数进 n 对象，其余进 c_tmp2 数组
-        6. c_tmp2 最后一个也合并进 n
-        7. fm = decodeURIComponent(n.fm).split('&')[0];
-        8. u = base64Decode(fm); p = u.split('_')[0];
-        9. f = timestamp+'0000'; ll = n.wsTime; t = '0';
-        10. h = [p, t, s, f, ll].join('_'); m = md5(h);
-        11. 返回 i + '?wsSecret=' + m + '&wsTime=' + ll + '&u=' + t + '&seqid=' + f + '&' + c_tmp2.pop()
-        12. 替换 hls/m3u8 -> flv
-        """
-        try:
-            # 1. 分离 base_url 和 query
-            if '?' not in live_url:
-                return live_url.replace('hls', 'flv').replace('m3u8', 'flv')
-            
-            i, b = live_url.split('?', 1)
-            
-            # 2. 提取 s (文件名去后缀)
-            r = i.split('/')[-1]
-            s = r
-            if s.endswith('.flv'):
-                s = s[:-4]
-            elif s.endswith('.m3u8'):
-                s = s[:-5]
-            
-            # 3. 解析 query 参数，按顺序处理
-            c_tmp = [x for x in b.split('&') if x]
-            n = {}
-            c_tmp2 = []
-            
-            for idx, tmp in enumerate(c_tmp):
-                if '=' in tmp:
-                    k, v = tmp.split('=', 1)
-                    if idx < 3:
-                        n[k] = v
-                    else:
-                        c_tmp2.append(tmp)
-            
-            # 4. c_tmp2 最后一个合并进 n
-            if c_tmp2:
-                last = c_tmp2[-1]
-                if '=' in last:
-                    k, v = last.split('=', 1)
-                    n[k] = v
-            
-            # 5. 处理 fm 参数
-            fm = n.get('fm', '')
-            if not fm:
-                return live_url.replace('hls', 'flv').replace('m3u8', 'flv')
-            
-            # decodeURIComponent -> unquote
-            fm = unquote(fm)
-            # split('&')[0]
-            fm = fm.split('&')[0]
-            
-            # base64 解码
-            try:
-                u = base64.b64decode(fm).decode('utf-8')
-            except Exception:
-                return live_url.replace('hls', 'flv').replace('m3u8', 'flv')
-            
-            p = u.split('_')[0]
-            
-            # 6. 时间戳参数
-            f = str(int(time.time() * 1000)) + '0000'
-            ll = n.get('wsTime', '0')
-            t = '0'
-            
-            # 7. 计算签名
-            h = '_'.join([p, t, s, f, ll])
-            m = hashlib.md5(h.encode()).hexdigest()
-            
-            # 8. 重组 URL
-            # c_tmp2.pop() 取最后一个
-            last_param = ''
-            if c_tmp2:
-                last_param = '&' + c_tmp2[-1]
-            
-            real_url = f"{i}?wsSecret={m}&wsTime={ll}&u={t}&seqid={f}{last_param}"
-            
-            # 9. 强制 flv
-            return real_url.replace('hls', 'flv').replace('m3u8', 'flv')
-            
-        except Exception:
-            return live_url.replace('hls', 'flv').replace('m3u8', 'flv')
-
     def _get_play_url(self, room_id):
-        """获取播放地址 - 代理优先，官方签名兜底"""
+        """获取播放地址 - 单代理直播"""
 
-        # 代理地址
-        proxy_url = "https://live.metshop.top/huya/" + str(room_id)
-
-        # 尝试代理
-        try:
-            # 简单验证代理可用性（HEAD 请求）
-            r = self.session.head(proxy_url, timeout=5)
-            if r.status_code in (200, 302, 301):
-                return proxy_url
-        except Exception:
-            pass
-
-        # 兜底：官方签名算法
-        url = f"https://mp.huya.com/cache.php?m=Live&do=profileRoom&roomid={room_id}"
-        data = self._fetch_json(url)
-        if not data or data.get('status') != 200:
-            return ""
-        
-        try:
-            stream = data.get('data', {}).get('stream', {})
-            flv = stream.get('flv', {})
-            multi = flv.get('multiLine', [])
-            if not multi:
-                return ""
-            
-            raw_url = multi[0].get('url', '')
-            if not raw_url:
-                return ""
-            
-            # 签名转换
-            return self._get_real_flv_url(raw_url)
-        except Exception:
-            return ""
+        # 单代理: https://live.metshop.top/huya/
+        return "https://live.metshop.top/huya/" + str(room_id)
 
     def homeContent(self, filter):
         result = {
