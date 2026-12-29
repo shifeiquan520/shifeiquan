@@ -194,7 +194,7 @@ class Spider(Spider):
         room_id = ids[0] if isinstance(ids, list) else ids
         # 详情页链接加前缀（参考斗鱼直播.json）
         detail_id = "http://huanqiuzhibo.cn/manifest/douyu.php?id=" + str(room_id)
-        play_url = "https://live.ottiptv.cc/douyu/" + str(room_id)
+        play_url = self._get_play_url(room_id)
 
         return {
             "list": [{
