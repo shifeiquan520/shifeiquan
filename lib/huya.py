@@ -217,7 +217,7 @@ class Spider(Spider):
         """获取播放地址 - 代理优先，官方签名兜底"""
 
         # 代理地址
-        proxy_url = "https://live.ottiptv.cc/huya/" + str(room_id)
+        proxy_url = "https://live.metshop.top/huya/" + str(room_id)
 
         # 尝试代理
         try:
