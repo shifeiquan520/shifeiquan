@@ -232,15 +232,14 @@
 
     
  {
-      "key": "移动",
-      "name": "移动｜影视",
+      "name": "移动┃4 K",
+      "key": "SheQuyd",
       "type": 3,
-      "api": "csp_Yidong4K",
+      "api": "csp_SheQuydAmns",
       "searchable": 1,
       "quickSearch": 1,
-      "filterable": 1,
-      "timeout": 60
-    },  
+      "changeable": 1,
+	 "jar": "./jar/bc.jar" },
 
  
 
