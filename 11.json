@@ -111,17 +111,7 @@
     ,
       "jar": "./jar/bc.jar" },
 
-	{
-      "name": "荐片┃快速",
-      "key": "JPian",
-      "type": 3,
-      "api": "csp_JPianAmns",
-      "searchable": 1,
-      "quickSearch": 1,
-      "changeable": 1,
-      "ext": "JPian"
-    ,
-      "jar": "./jar/bc.jar" },
+	
     {
       "name": "经典┃推荐",
       "key": "Xxxg",
@@ -172,18 +162,18 @@
     ,
       "jar": "./jar/bc.jar" },
 
- {
-      "key": "热播影视",
-      "name": "热播｜影视",
+{
+      "name": "🔆┃热播┃快速",
+      "key": "Rbys",
       "type": 3,
-      "api": "csp_AppRJ",
+      "api": "csp_RbysAmns",
       "searchable": 1,
       "quickSearch": 1,
-      "filterable": 0,
-      "ext": {
-        "url": "http://v.rbotv.cn"
-      }
-    }, 
+      "changeable": 1,
+      "ext": "Rbys"
+  ,
+      "jar": "./jar/bc.jar" },
+
 {
       "key": "农民影视",
       "name": "农民｜影视",
