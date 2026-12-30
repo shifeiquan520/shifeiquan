@@ -111,15 +111,17 @@
     ,
       "jar": "./jar/bc.jar" },
 
-	  {
-   "key": "py_hongguo",
-   "name": "红果短剧",
-   "type": 3,
-   "api": "./py/红果.py",
-   "searchable": 1,
-   "quickSearch": 1,
-   "filterable": 1
-  },
+	{
+      "name": "荐片┃快速",
+      "key": "JPian",
+      "type": 3,
+      "api": "csp_JPianAmns",
+      "searchable": 1,
+      "quickSearch": 1,
+      "changeable": 1,
+      "ext": "JPian"
+    ,
+      "jar": "./jar/bc.jar" },
     {
       "name": "经典┃推荐",
       "key": "Xxxg",
